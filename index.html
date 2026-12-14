@@ -38,6 +38,8 @@ h1{font-size:32px}
 h2{font-size:22px}
 p{margin:0}
 button{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
+html{touch-action:manipulation}button,input,select,label,[data-zone]{touch-action:manipulation}
+.stage{contain:paint}.stage .f2{will-change:opacity}
 button:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
 input{font:16px Outfit,sans-serif;color:var(--ink)}
 .bgscene{position:fixed;inset:0;width:100%;height:100%}
@@ -1187,16 +1189,18 @@ const trendSheet=k=>{const pts=[];for(const l of LOGS.slice().reverse()){const i
  <p class="bkn">${pl(P2.length,'workout')}</p></div>`)};
 const delLog=id=>{if(db&&uid)db.collection('data/users/'+uid+'/lists/log').doc(id).delete().catch(()=>{});else lsSet()};
 const fallback=()=>{if(loaded)return;const d=lsGet();if(d){applyProfile(d.P);LOGS=d.LOGS||[]}loaded=true;render();if(!P.onb){st.tour=0;tourDraw()}};
+/* weak gym signal: wait a few seconds for the server, then use this phone's saved copy instead of starting blank */
+const quick=(q,ms)=>{if(!q||!q.get)return Promise.reject();let done=false;return Promise.race([q.get().then(r=>{done=true;return r}),new Promise((ok,no)=>setTimeout(()=>{if(done)return;try{q.get({source:'cache'}).then(ok,no)}catch(e){no(e)}},ms))])};
 const boot=async()=>{
  const C=window.claude;if(!C||!C.use){fallback();return}
- const tm=setTimeout(fallback,10000);
+ const tm=setTimeout(fallback,25000);
  try{
   db=await C.use('db');const user=await C.use('user');
   if(loaded){db=null;return}
   if(!db||!user){clearTimeout(tm);db=null;fallback();return}
   uid=await user.id();if(loaded){db=null;uid=null;return}
-  const snap=await db.collection('data/users/'+uid).doc('profile').get();
-  const ls=await db.collection('data/users/'+uid+'/lists/log').orderBy('t','desc').limit(1000).get();
+  const pref=db.collection('data/users/'+uid).doc('profile'),lref=db.collection('data/users/'+uid+'/lists/log').orderBy('t','desc').limit(1000);
+  const [snap,ls]=await Promise.all([quick(pref,4000).catch(()=>pref.get()),quick(lref,4000).catch(()=>lref.get())]);
   clearTimeout(tm);if(loaded){db=null;uid=null;return}
   let carry=null;if(!snap.exists){const d=lsGet();if(d&&d.P&&d.P.onb)carry=d}
   if(snap.exists)applyProfile(snap.data());else if(carry){applyProfile(carry.P);(carry.LOGS||[]).forEach(l=>{if(!LOGS.some(x=>x.id===l.id))LOGS.push(l)})}
@@ -1596,7 +1600,7 @@ const figSVG=(k,c)=>{const f=FIG[k];if(!f)return '';const V=f.v,d=f.d||2,J=j=>V.
   ${dot(J('h'),15,skin,`stroke="${ink}" stroke-width="3"`)}${front}</svg>`;
 };
 const exMedia=(k,c)=>{const im=IMG[k];
- if(im)return `<div class="stage ph"><img src="ex/${im}_0.webp" alt="" loading="lazy" onerror="this.parentNode.classList.add('noimg')"><img src="ex/${im}_1.webp" alt="" loading="lazy" class="f2"></div>`;
+ if(im)return `<div class="stage ph" data-im="${im}"><img src="ex/${im}_0.webp" alt="" decoding="async" onerror="this.parentNode.classList.add('noimg')"><img src="ex/${im}_1.webp" alt="" decoding="async" class="f2"></div>`;
  if(FIG[k])return `<div class="stage">${figSVG(k,c)}</div>`;
  return `<div class="stage nodemo"><span class="ndm">${mascot(P.sport,'go')}</span><ol>${((HOW[k]||['',[]])[1]).slice(0,3).map(c=>`<li>${esc(c)}</li>`).join('')}</ol></div>`;
 };
@@ -1867,11 +1871,13 @@ const tabs=$('#tabs');
 tabs.innerHTML=TABS.map(([k,l,i,c])=>`<button class="tab" data-tab="${k}" style="--c:${c}"><span><svg><use href="#${i}"/></svg></span>${l}</button>`).join('');
 const render=()=>{
  {const n=new Date();if(dkey(n)!==TK){today=n;TK=dkey(n)}}
- $('#app').style.setProperty('--sp',SP[P.sport].c);listenSquad();
+ const ap=$('#app'),spc=SP[P.sport].c,dt=st.tab==='train'&&st.cur?'player':st.tab;if(ap.style.getPropertyValue('--sp')!==spc)ap.style.setProperty('--sp',spc);listenSquad();
  const vk=st.tab==='train'&&st.cur?'player:'+(st.cur.at||0):st.tab+(st.tab==='progress'?':'+(st.ptab||'over'):'');
- $('#app').dataset.tab=st.tab==='train'&&st.cur?'player':st.tab;
+ if(ap.dataset.tab!==dt)ap.dataset.tab=dt;
+ const oldSt=view.querySelector('.stage.ph'),y=view.scrollTop;
  view.innerHTML=V[st.tab]();
- if(vk!==st.vk){st.vk=vk;enterFx()}
+ if(oldSt){const ns=view.querySelector('.stage.ph');if(ns&&ns.dataset.im===oldSt.dataset.im){oldSt.querySelectorAll('.cf').forEach(x=>x.remove());ns.replaceWith(oldSt)}}
+ if(vk!==st.vk){st.vk=vk;enterFx()}else if(view.scrollTop!==y)view.scrollTop=y;
  tabs.querySelectorAll('.tab').forEach(b=>{if(b.dataset.tab===st.tab)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
  if(st.picker)sheet.innerHTML=picker();
 };
@@ -1886,11 +1892,12 @@ const go=t=>{if(!Object.prototype.hasOwnProperty.call(V,t))t='train';if(t!==st.t
 /* rest timer */
 let rest=null,rT=null;
 const restLeft=()=>rest?Math.max(0,Math.ceil((rest.end-Date.now())/1000)):0;
-const drawRest=()=>{const el=$('#restbar');$('#app').classList.toggle('resting',!!rest);if(!rest){el.innerHTML='';return}const l=restLeft(),tm=`${Math.floor(l/60)}:${String(l%60).padStart(2,'0')}`,old=el.querySelector('.rest');
+const drawRest=()=>{const el=$('#restbar'),ap=$('#app');if(ap.classList.contains('resting')!==!!rest)ap.classList.toggle('resting',!!rest);if(!rest){el.innerHTML='';return}const l=restLeft(),tm=`${Math.floor(l/60)}:${String(l%60).padStart(2,'0')}`,old=el.querySelector('.rest');
  if(old){old.querySelector('b').textContent=tm;old.querySelector('.rbar i').style.width=(l/rest.total*100)+'%';return}
  el.innerHTML=`<div class="rest"><span>Rest</span><b>${Math.floor(l/60)}:${String(l%60).padStart(2,'0')}</b><div class="rbar"><i style="width:${l/rest.total*100}%"></i></div><button data-act="rplus">+15</button><button data-act="rskip">Skip</button></div>`};
-const stopRest=()=>{rest=null;clearInterval(rT);drawRest()};
-const startRest=sec=>{rest={end:Date.now()+sec*1000,total:sec};drawRest();clearInterval(rT);rT=setInterval(()=>{if(restLeft()<=0){stopRest();try{navigator.vibrate&&navigator.vibrate([200,80,200])}catch(e){}toast('Rest over, next set')}else drawRest()},500)};
+const keepRest=()=>{if(st.cur){if(rest)st.cur.rest=rest;else delete st.cur.rest;saveCur()}};
+const stopRest=()=>{rest=null;clearInterval(rT);rT=null;keepRest();drawRest()};
+const startRest=(sec,end)=>{rest={end:end||Date.now()+sec*1000,total:sec};keepRest();drawRest();clearInterval(rT);rT=setInterval(()=>{if(restLeft()<=0){stopRest();try{navigator.vibrate&&navigator.vibrate([200,80,200])}catch(e){}toast('Rest over, next set')}else drawRest()},500)};
 /* active workout survives a reload on this device */
 const CUR='flopp-cur';
 const saveCur=()=>{try{st.cur?localStorage.setItem(CUR,JSON.stringify(st.cur)):localStorage.removeItem(CUR)}catch(e){}};
@@ -1993,7 +2000,7 @@ document.addEventListener('click',e=>{
  if(ds.delmeet){P.meets=P.meets.filter(m=>m!==ds.delmeet);saveProfile();render();return}
  if(ds.day){openDay(ds.day);return}
  if(ds.startr){startWorkout(routines()[+ds.startr]);if(st.cur&&st.tab!=='train'){location.hash='train';go('train')}return}
- if(ds.chk&&st.cur){const [i,k]=ds.chk.split(':').map(Number),s=st.cur.items[i].sets[k];s.done=!s.done;const it0=st.cur.items[i],bk=bestKg(it0.ex),isPR=s.done&&!it0.pr&&bk>0&&(+s.kg||0)>bk&&(+s.reps||0)>=(tgtOf(it0).reps||1);if(isPR)it0.pr=1;saveCur();render();if(isPR){toast('New personal best: '+showW(s.kg)+'!');const sg=view.querySelector('.stage');if(sg)confetti(sg)}if(s.done){startRest(restFor(st.cur.items[i]));if(st.cur.items[i].sets.every(x=>x.done)){const nb=view.querySelector('.pnext');if(nb&&nb.scrollIntoView)nb.scrollIntoView({block:'center',behavior:'smooth'})}else{const nx=view.querySelector('.sets .no.now');if(nx&&nx.scrollIntoView)nx.scrollIntoView({block:'nearest'})}}return}
+ if(ds.chk&&st.cur){const [i,k]=ds.chk.split(':').map(Number),s=(st.cur.items[i]||{sets:[]}).sets[k];if(!s)return;if(s.done&&Date.now()-(st.chkT||0)<600&&st.chkK===ds.chk)return;st.chkT=Date.now();st.chkK=ds.chk;s.done=!s.done;const it0=st.cur.items[i],bk=bestKg(it0.ex),isPR=s.done&&!it0.pr&&bk>0&&(+s.kg||0)>bk&&(+s.reps||0)>=(tgtOf(it0).reps||1);if(isPR)it0.pr=1;saveCur();render();if(isPR){toast('New personal best: '+showW(s.kg)+'!');const sg=view.querySelector('.stage');if(sg)confetti(sg)}if(s.done){startRest(restFor(st.cur.items[i]));if(st.cur.items[i].sets.every(x=>x.done)){const nb=view.querySelector('.pnext');if(nb&&nb.scrollIntoView)nb.scrollIntoView({block:'center',behavior:'smooth'})}else{const nx=view.querySelector('.sets .no.now');if(nx&&nx.scrollIntoView)nx.scrollIntoView({block:'nearest'})}}return}
  if(ds.stp&&st.cur){const [i,k,f,d]=ds.stp.split(':'),it=st.cur.items[+i];if(!it)return;const u=EX[it.ex][2];it.sets.forEach((x,j)=>{if(j<+k||x.done)return;if(f==='kg'){const v=Math.max(0,r05(toU(x.kg||0))+(+d)*stepV());x.kg=Math.min(500,fromU(v))}else{x.reps=Math.max(0,Math.min(600,(+x.reps||0)+(+d)*(u==='s'?5:u==='m'?5:1)))}});saveCur();render();return}
  if(ds.pgo!=null&&st.cur){st.cur.at=+ds.pgo;saveCur();closeSheet();render();view.scrollTop=0;return}
  if(ds.addset){const it=st.cur.items[+ds.addset],p=it.sets[it.sets.length-1]||{kg:0,reps:8};it.sets.push({kg:p.kg,reps:p.reps,done:false});saveCur();render();return}
@@ -2071,7 +2078,7 @@ document.addEventListener('click',e=>{
  else if(a==='tour'){st.tour=0;st.tourOnly=1;tourDraw()}
  else if(a==='onbskip'||a==='onbdone'){if(a==='onbdone'){const v=($('#onbmeet')||{}).value;if(v&&v>=TK&&!P.meets.includes(v)){P.meets.push(v);P.meets.sort()}}P.onb=1;saveProfile();const o=$('#onb');if(o)o.remove();st.onb=null;go('train');if(a==='onbdone'){const t=view.querySelector('.buddy');if(t)confetti(t)}}
  else if(a==='addlive'){st.picker={mode:'live'};st.q='';openSheet(picker())}
- else if(a==='rplus'&&rest){rest.end+=15000;rest.total=Math.max(rest.total,restLeft());drawRest()}
+ else if(a==='rplus'&&rest){rest.end+=15000;rest.total=Math.max(rest.total,restLeft());keepRest();drawRest()}
  else if(a==='rskip')stopRest();
  else if(a==='cele')t.closest('.cele').remove();
  else if(a==='close')closeSheet();
@@ -2106,6 +2113,11 @@ document.addEventListener('change',e=>{const t=e.target;
 window.addEventListener('hashchange',()=>go(location.hash.slice(1)));
 try{const c=JSON.parse(localStorage.getItem(CUR)||'null');if(c&&c.items&&(c.date===TK||c.t0&&Date.now()-c.t0<6*36e5))st.cur=c;else localStorage.removeItem(CUR)}catch(e){}
 if(st.cur&&!location.hash)location.hash='train';
+if(st.cur&&st.cur.rest&&st.cur.rest.end>Date.now())startRest(st.cur.rest.total,st.cur.rest.end);else if(st.cur)delete st.cur.rest;
+/* phone was locked or the app was in the background: catch the clock up */
+document.addEventListener('visibilitychange',()=>{if(document.hidden)return;if(rest){if(restLeft()<=0){stopRest();toast('Rest over, next set')}else drawRest()}const n=new Date();if(dkey(n)!==TK&&!st.cur&&!sheet.classList.contains('open'))render()});
+/* iOS keeps the page shifted after the keyboard closes, which hides the bottom of the app */
+document.addEventListener('focusout',()=>setTimeout(()=>{const a=document.activeElement;if(!(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName))&&(window.scrollY||document.documentElement.scrollTop))window.scrollTo(0,0)},60));
 go(location.hash.slice(1)||'train');
 if(window.FLOPP_WAIT)window.FLOPP_BOOT=boot;else boot();
 }
