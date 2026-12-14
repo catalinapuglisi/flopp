@@ -1151,13 +1151,15 @@ const dkey=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${St
 /* ---------- storage: db when available, else this browser ---------- */
 let db=null,uid=null,loaded=false,saveT=null;
 const LS='flopp-v1';
-const lsGet=()=>{try{return JSON.parse(localStorage.getItem(LS)||'null')}catch(e){return null}};
-const lsSet=()=>{try{localStorage.setItem(LS,JSON.stringify({P,LOGS}))}catch(e){}};
+/* signed in: keep a copy of the account on this phone too (key flopp-v1:<uid>), so a weak signal never shows a blank app or the setup again */
+const lsKey=()=>uid?LS+':'+uid:LS;
+const lsGet=k=>{try{return JSON.parse(localStorage.getItem(k||lsKey())||'null')}catch(e){return null}};
+const lsSet=()=>{try{localStorage.setItem(lsKey(),JSON.stringify({P,LOGS,who:window.FLOPP_ACCT||'',t:Date.now()}))}catch(e){}};
 const applyProfile=d=>{if(!d)return;setTimeout(()=>{const a=fillSaved(),b=weekSaved();if((a||b)&&loaded){saveProfile();render()}});P.onb=d.onb||1;{const sp=ALIAS[d.sport]||d.sport;if(sp&&SP[sp])P.sport=sp}if(d.routines)P.routines=JSON.parse(JSON.stringify(d.routines));if(d.pain)Object.assign(P.pain,JSON.parse(JSON.stringify(d.pain)));if(d.sched)P.sched=JSON.parse(JSON.stringify(d.sched));if(d.start)P.start=d.start;if(d.painDay)P.painDay={...d.painDay};if(d.days)P.days=JSON.parse(JSON.stringify(d.days));P.fv=d.fv;P.rv=d.rv;for(const k of ['ready','prac','marks','season','tests','me','squad','mtime','cb','fbAsked','rest'])if(d[k]!==undefined)P[k]=JSON.parse(JSON.stringify(d[k]));if(d.unit==='lb'||d.unit==='kg')P.unit=d.unit;if(+d.step)P.step=+d.step;if(d.gear)P.gear=d.gear;if(Array.isArray(d.meets))P.meets=d.meets.filter(x=>/^\d{4}-\d\d-\d\d$/.test(x)).sort()};
 const prune=()=>{const c=new Date(today);c.setDate(c.getDate()-70);const ck=dkey(c);for(const k of ['ready','prac'])for(const d in P[k])if(d<ck)delete P[k][d]};
 const saveProfile=()=>{if(!loaded)return;P.start=P.start||TK;prune();clearTimeout(saveT);saveT=setTimeout(()=>{
- if(db&&uid)db.collection('data/users/'+uid).doc('profile').set(JSON.parse(JSON.stringify(P))).catch(()=>toast('Could not save'));else lsSet()},500)};
-const saveLog=l=>{if(db&&uid)db.collection('data/users/'+uid+'/lists/log').doc(l.id).set(l).catch(()=>toast('Could not save'));else lsSet()};
+ if(db&&uid)db.collection('data/users/'+uid).doc('profile').set(JSON.parse(JSON.stringify(P))).catch(()=>toast('Could not save'));lsSet()},500)};
+const saveLog=l=>{if(db&&uid)db.collection('data/users/'+uid+'/lists/log').doc(l.id).set(l).catch(()=>toast('Could not save'));lsSet()};
 /* backup code: gzip+base64 of {P,LOGS} */
 const b64=u8=>{let s='';for(let i=0;i<u8.length;i+=8192)s+=String.fromCharCode.apply(null,u8.subarray(i,i+8192));return btoa(s)};
 const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
@@ -1187,8 +1189,23 @@ const trendSheet=k=>{const pts=[];for(const l of LOGS.slice().reverse()){const i
  <svg class="trend" viewBox="0 0 ${W} ${H}" role="img" aria-label="Top weight per workout"><polyline points="${xy.map(p=>p.map(n=>n.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="${c}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>${xy.map((p,i)=>`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i===xy.length-1?8:5}" fill="${i===xy.length-1?c:'#fff'}" stroke="${c}" stroke-width="3"/>`).join('')}
  ${P2.length?`<text x="16" y="${H-2}" font-size="12" fill="var(--mute)">${new Date(first[0]).toLocaleString('en',{month:'short',day:'numeric'})}</text><text x="${W-16}" y="${H-2}" font-size="12" text-anchor="end" fill="var(--mute)">${new Date(last[0]).toLocaleString('en',{month:'short',day:'numeric'})}</text>`:''}</svg>
  <p class="bkn">${pl(P2.length,'workout')}</p></div>`)};
-const delLog=id=>{if(db&&uid)db.collection('data/users/'+uid+'/lists/log').doc(id).delete().catch(()=>{});else lsSet()};
-const fallback=()=>{if(loaded)return;const d=lsGet();if(d){applyProfile(d.P);LOGS=d.LOGS||[]}loaded=true;render();if(!P.onb){st.tour=0;tourDraw()}};
+const delLog=id=>{if(db&&uid)db.collection('data/users/'+uid+'/lists/log').doc(id).delete().catch(()=>{});lsSet()};
+const fallback=()=>{if(loaded)return;const d=lsGet();if(d){applyProfile(d.P);LOGS=d.LOGS||[]}loaded=true;render();
+ /* signed in but the account didn't load: never start the setup over (that made a fresh profile each time) */
+ if(uid&&!(d&&d.P&&d.P.onb)){openSheet(`<h2 style="font-size:26px">Couldn't load your account</h2><div class="scroll"><p class="bkn">Your workouts are safe. Check your internet and try again.</p><button class="big" data-act="reload">Try again</button><button class="ghost" data-act="signout" style="display:block;margin:12px auto 0">Sign out</button></div>`);return}
+ if(!P.onb){st.tour=0;tourDraw()}};
+/* workouts saved on this phone under no account or another sign-in, that this account doesn't have yet */
+const strays=()=>{const out=[];if(!uid)return out;const have=new Set(LOGS.map(l=>l.id));let skip=[];try{skip=JSON.parse(localStorage.getItem('flopp-merge-skip')||'[]')}catch(e){}
+ for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(!k||!(k===LS||k.startsWith(LS+':'))||k===lsKey()||skip.includes(k))continue;
+  const d=lsGet(k);const ls=((d&&d.LOGS)||[]).filter(l=>l&&l.id&&!have.has(l.id));if(ls.length)out.push({k,who:d.who||'',logs:ls})}
+ return out};
+const mergeAsk=()=>{const s=strays();if(!s.length||st.cur)return;const n=s.reduce((a,x)=>a+x.logs.length,0);st.merge=s;
+ const from=[...new Set(s.map(x=>x.who||'no account'))].join(', ');
+ openSheet(`<h2 style="font-size:26px">Bring your workouts here?</h2><div class="scroll"><p class="bkn">This phone has ${pl(n,'workout')} from another sign-in (${esc(from)}). Add them to ${esc(window.FLOPP_ACCT||'this account')} so everything is in one place.</p><button class="big" data-act="mergeyes">Add them</button><button class="ghost" data-act="mergeno" style="display:block;margin:12px auto 0">Not now</button></div>`)};
+const mergeDo=yes=>{const s=st.merge||[];st.merge=null;
+ if(yes){const have=new Set(LOGS.map(l=>l.id));let n=0;for(const x of s)for(const l of x.logs)if(!have.has(l.id)){have.add(l.id);LOGS.push(l);saveLog(l);n++}
+  LOGS.sort((a,b)=>b.t-a.t);lsSet();closeSheet();render();toast(pl(n,'workout')+' added');return}
+ try{const skip=JSON.parse(localStorage.getItem('flopp-merge-skip')||'[]');localStorage.setItem('flopp-merge-skip',JSON.stringify([...new Set(skip.concat(s.map(x=>x.k)))]))}catch(e){}closeSheet()};
 /* weak gym signal: wait a few seconds for the server, then use this phone's saved copy instead of starting blank */
 const quick=(q,ms)=>{if(!q||!q.get)return Promise.reject();let done=false;return Promise.race([q.get().then(r=>{done=true;return r}),new Promise((ok,no)=>setTimeout(()=>{if(done)return;try{q.get({source:'cache'}).then(ok,no)}catch(e){no(e)}},ms))])};
 const boot=async()=>{
@@ -1202,11 +1219,14 @@ const boot=async()=>{
   const pref=db.collection('data/users/'+uid).doc('profile'),lref=db.collection('data/users/'+uid+'/lists/log').orderBy('t','desc').limit(1000);
   const [snap,ls]=await Promise.all([quick(pref,4000).catch(()=>pref.get()),quick(lref,4000).catch(()=>lref.get())]);
   clearTimeout(tm);if(loaded){db=null;uid=null;return}
-  let carry=null;if(!snap.exists){const d=lsGet();if(d&&d.P&&d.P.onb)carry=d}
+  let carry=null;if(!snap.exists){const d=lsGet(LS);if(d&&d.P&&d.P.onb)carry=d}
+  {const mine=lsGet();if(mine&&mine.LOGS)mine.LOGS.forEach(l=>{if(l&&l.id&&!LOGS.some(x=>x.id===l.id))LOGS.push(l)})}
   if(snap.exists)applyProfile(snap.data());else if(carry){applyProfile(carry.P);(carry.LOGS||[]).forEach(l=>{if(!LOGS.some(x=>x.id===l.id))LOGS.push(l)})}
   const pend=LOGS.slice();LOGS=ls.docs.map(d=>({...d.data()}));pend.forEach(l=>{if(!LOGS.some(x=>x.id===l.id)){LOGS.unshift(l);saveLog(l)}});LOGS.sort((a,b)=>b.t-a.t);
-  loaded=true;if(carry){saveProfile();toast('Your progress moved to your account')}render();if(!P.onb){st.tour=0;tourDraw()}else if(window.FLOPP_ACCT&&!meUser())setTimeout(()=>profSheet(true),400)
- }catch(e){clearTimeout(tm);db=null;fallback()}
+  loaded=true;lsSet();if(carry){saveProfile();toast('Your progress moved to your account')}render();if(!P.onb){st.tour=0;tourDraw()}else if(strays().length)setTimeout(mergeAsk,500);else if(window.FLOPP_ACCT&&!meUser())setTimeout(()=>profSheet(true),400)
+ }catch(e){clearTimeout(tm);
+  /* server unreachable: with a copy of this account on the phone, keep going and let Firestore send the saves later; without one, don't overwrite the account */
+  const d=lsGet();if(!(d&&d.P&&d.P.onb))db=null;fallback()}
 };
 
 /* ---------- helpers ---------- */
@@ -1767,7 +1787,7 @@ V.me=()=>{
  ${seg('unit',[['kg','kg'],['lb','lb']],P.unit,'Units')}
  ${seg('rest',[['auto','Auto'],['120','2 min'],['180','3 min']],P.rest||'auto','Rest')}${seg('step',(P.unit==='lb'?[[2.5,'2.5 lb'],[5,'5 lb']]:[[1,'1 kg'],[2.5,'2.5 kg']]),stepV(),'Weight step')}
  <button class="big blue" data-act="backup" style="margin-top:18px">Save my progress</button>
- <button class="ghost" data-act="tour" style="display:block;margin:12px auto 0">How Flopp works</button>${window.FLOPP_ACCT?`<button class="ghost" data-act="signout" style="display:block;margin:4px auto 0">Sign out · ${esc(window.FLOPP_ACCT)}</button>`:''}<button class="ghost" data-act="onb" style="display:block;margin:4px auto 0">Run setup again</button>`;
+ <button class="ghost" data-act="tour" style="display:block;margin:12px auto 0">How Flopp works</button>${window.FLOPP_ACCT?`<button class="ghost" data-act="signout" style="display:block;margin:4px auto 0">Sign out · ${esc(window.FLOPP_ACCT)}</button>`:window.FLOPP_SIGNIN?`<button class="ghost" data-act="signin" style="display:block;margin:4px auto 0">Sign in or create an account</button>`:''}<button class="ghost" data-act="onb" style="display:block;margin:4px auto 0">Run setup again</button>`;
 };
 
 const shareSheet=()=>{
@@ -2074,6 +2094,10 @@ document.addEventListener('click',e=>{
  else if(a==='psave'){saveProf(false).then(ok=>{if(ok){closeSheet();render();toast('Profile saved')}})}
  else if(a==='onbyou'){saveProf(true).then(ok=>{if(ok){st.onb=1;onbDraw()}})}
  else if(a==='signout'){if(window.FLOPP_SIGNOUT)window.FLOPP_SIGNOUT()}
+ else if(a==='signin'){if(window.FLOPP_SIGNIN)window.FLOPP_SIGNIN()}
+ else if(a==='reload')location.reload();
+ else if(a==='mergeyes')mergeDo(true);
+ else if(a==='mergeno')mergeDo(false);
  else if(a==='resetplan'){if(st.rp){st.rp=0;resetPlan()}else{st.rp=1;render();setTimeout(()=>{if(st.rp){st.rp=0;render()}},4000)}}
  else if(a==='tour'){st.tour=0;st.tourOnly=1;tourDraw()}
  else if(a==='onbskip'||a==='onbdone'){if(a==='onbdone'){const v=($('#onbmeet')||{}).value;if(v&&v>=TK&&!P.meets.includes(v)){P.meets.push(v);P.meets.sort()}}P.onb=1;saveProfile();const o=$('#onb');if(o)o.remove();st.onb=null;go('train');if(a==='onbdone'){const t=view.querySelector('.buddy');if(t)confetti(t)}}
@@ -2165,10 +2189,10 @@ if(window.FLOPP_WAIT)window.FLOPP_BOOT=boot;else boot();
  const $=s=>document.querySelector(s),A=$('#auth'),msg=t=>{$('#aumsg').textContent=t||''};
  const LOCAL='flopp-local';let mode='in',started=false;
  const start=()=>{if(started)return;started=true;A.hidden=true;window.FLOPP_BOOT&&window.FLOPP_BOOT()};
- const local=()=>{try{localStorage.setItem(LOCAL,'1')}catch(e){}window.FLOPP_SIGNOUT=()=>{try{localStorage.removeItem(LOCAL)}catch(e){}location.reload()};start()};
+ const local=()=>{try{localStorage.setItem(LOCAL,'1')}catch(e){}window.FLOPP_SIGNIN=()=>{try{localStorage.removeItem(LOCAL)}catch(e){}location.reload()};start()};
  $('#aulocal').onclick=local;
  const cfg=window.FLOPP_FIREBASE;
- const nice=e=>{const c=(e&&e.code)||'';return c.includes('invalid-credential')||c.includes('wrong-password')||c.includes('user-not-found')?'Email or password is wrong.':c.includes('email-already')?'That email already has an account. Sign in instead.':c.includes('weak-password')?'Use at least 6 characters.':c.includes('invalid-email')?'That email doesn\'t look right.':c.includes('network')?'No internet. Try again, or use without an account.':c.includes('popup-closed')||c.includes('cancelled')?'':'Sign-in didn\'t work. Try again.'};
+ const nice=e=>{const c=(e&&e.code)||'';return c.includes('invalid-credential')||c.includes('wrong-password')||c.includes('user-not-found')?'Wrong password, or this email uses Google. Try Continue with Google, or tap Forgot password.':c.includes('email-already')?'You already have an account with this email. Type its password and tap Sign in.':c.includes('too-many-requests')?'Too many tries. Wait a minute, or tap Forgot password.':c.includes('weak-password')?'Use at least 6 characters.':c.includes('invalid-email')?'That email doesn\'t look right.':c.includes('network')?'No internet. Try again, or use without an account.':c.includes('popup-closed')||c.includes('cancelled')?'':'Sign-in didn\'t work. Try again.'};
  if(!cfg||!window.firebase){
   // not connected to a server yet: accounts can't work, so say so and keep the app usable
   const off=()=>msg('Accounts are switching on soon. Use Flopp without an account for now.');
@@ -2178,17 +2202,30 @@ if(window.FLOPP_WAIT)window.FLOPP_BOOT=boot;else boot();
  /* on Netlify, sign-in runs through this site's own /__/auth (proxied to Firebase), so iPhone home-screen apps keep the sign-in state */
  const fbCfg=/\.netlify\.app$/.test(location.hostname)?Object.assign({},cfg,{authDomain:location.hostname}):cfg;
  firebase.initializeApp(fbCfg);const auth=firebase.auth(),fs=firebase.firestore();
+ /* stay signed in after the app is closed */
+ try{auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(()=>{})}catch(e){}
+ const setMode=m=>{mode=m;$('#ausub').textContent=mode==='in'?'Sign in':'Create account';$('#autoggle').textContent=mode==='in'?'New here? Create an account':'Have an account? Sign in';$('#aup').autocomplete=mode==='in'?'current-password':'new-password'};
+ try{const last=localStorage.getItem('flopp-last-email');if(last)$('#aue').value=last}catch(e){}
  try{fs.enablePersistence({synchronizeTabs:true}).catch(()=>{})}catch(e){}
  auth.getRedirectResult().catch(e=>msg(nice(e)));
- $('#augoogle').onclick=async()=>{msg('');const pr=new firebase.auth.GoogleAuthProvider();try{await auth.signInWithPopup(pr)}catch(e){if((e.code||'').includes('popup-blocked')||(e.code||'').includes('operation-not-supported')){auth.signInWithRedirect(pr)}else msg(nice(e))}};
+ $('#augoogle').onclick=async()=>{msg('');const pr=new firebase.auth.GoogleAuthProvider();try{await auth.signInWithPopup(pr)}catch(e){const c=e.code||'';if(c.includes('popup-blocked')||c.includes('operation-not-supported')){auth.signInWithRedirect(pr)}else if(c.includes('unauthorized-domain'))msg('Google sign-in isn\'t switched on for this site yet. Use email for now.');else{const t=nice(e);msg(t&&'Google didn\'t work here. Use Continue with email. Same Gmail address? Tap Forgot password there to give it a password.')}}};
  $('#auemail').onclick=()=>{$('#aumain').hidden=true;$('#auform').hidden=false;$('#aue').focus()};
  $('#auback').onclick=()=>{$('#aumain').hidden=false;$('#auform').hidden=true;msg('')};
- $('#autoggle').onclick=()=>{mode=mode==='in'?'up':'in';$('#ausub').textContent=mode==='in'?'Sign in':'Create account';$('#autoggle').textContent=mode==='in'?'New here? Create an account':'Have an account? Sign in';$('#aup').autocomplete=mode==='in'?'current-password':'new-password';msg('')};
+ $('#autoggle').onclick=()=>{setMode(mode==='in'?'up':'in');msg('')};
  $('#auforgot').onclick=async()=>{const e=$('#aue').value.trim();if(!e){msg('Type your email first.');return}try{await auth.sendPasswordResetEmail(e);msg('Check your email for a reset link.')}catch(x){msg(nice(x))}};
- $('#auform').onsubmit=async ev=>{ev.preventDefault();msg('');const e=$('#aue').value.trim(),p=$('#aup').value;try{mode==='in'?await auth.signInWithEmailAndPassword(e,p):await auth.createUserWithEmailAndPassword(e,p)}catch(x){msg(nice(x))}};
+ let busy=false;
+ $('#auform').onsubmit=async ev=>{ev.preventDefault();if(busy)return;msg('');const e=$('#aue').value.trim().toLowerCase(),p=$('#aup').value,b=$('#ausub');
+  busy=true;b.disabled=true;b.textContent=mode==='in'?'Signing in…':'Creating…';
+  try{try{localStorage.setItem('flopp-last-email',e)}catch(x){}
+   if(mode==='in')await auth.signInWithEmailAndPassword(e,p);
+   else{try{await auth.createUserWithEmailAndPassword(e,p)}
+    catch(x){if(!(x.code||'').includes('email-already'))throw x;
+     /* the email already has an account: sign in to it instead of making another one */
+     setMode('in');try{await auth.signInWithEmailAndPassword(e,p)}catch(y){throw x}}}}
+  catch(x){msg(nice(x))}finally{busy=false;b.disabled=false;if(b.textContent.endsWith('…'))b.textContent=mode==='in'?'Sign in':'Create account'}};
  let first=true;
  auth.onAuthStateChanged(u=>{
-  if(u){window.FLOPP_ACCT=u.email||u.displayName||'';window.FLOPP_USER={name:u.displayName||'',email:u.email||'',photo:u.photoURL||''};window.FLOPP_SIGNOUT=()=>auth.signOut().then(()=>location.reload());
+  if(u){try{if(u.email)localStorage.setItem('flopp-last-email',u.email)}catch(e){}window.FLOPP_ACCT=u.email||u.displayName||'';window.FLOPP_USER={name:u.displayName||'',email:u.email||'',photo:u.photoURL||''};window.FLOPP_SIGNOUT=()=>auth.signOut().then(()=>location.reload());
    window.claude={use:async k=>k==='db'?fs:k==='user'?{id:async()=>u.uid}:null};start();return}
   if(first){first=false;try{if(localStorage.getItem(LOCAL)){local();return}}catch(e){}}
   if(!started)A.hidden=false});
